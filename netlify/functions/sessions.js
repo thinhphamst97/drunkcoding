@@ -163,112 +163,191 @@ exports.handler = async (event, context) => {
 
         // POST /api/sessions/:id/join - Join session
         if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'join') {
+            console.log('Joining session:', pathParts[0]);
             const sessionId = pathParts[0];
-            const { name } = JSON.parse(event.body);
+            
+            try {
+                const body = event.body ? JSON.parse(event.body) : {};
+                const { name } = body;
+                
+                if (!name) {
+                    return {
+                        statusCode: 400,
+                        headers,
+                        body: JSON.stringify({ error: 'Name is required' })
+                    };
+                }
 
-            const session = await readSessionFile(sessionId);
+                const session = await readSessionFile(sessionId);
 
-            if (session.participants.some(p => p.person_name === name)) {
+                if (session.participants.some(p => p.person_name === name)) {
+                    return {
+                        statusCode: 400,
+                        headers,
+                        body: JSON.stringify({ error: 'Name already exists in this session' })
+                    };
+                }
+
+                const personId = Date.now().toString();
+                const newParticipant = {
+                    id: personId,
+                    person_name: name,
+                    counter: 0,
+                    pendingConfirmation: false
+                };
+
+                session.participants.push(newParticipant);
+                await writeSessionFile(sessionId, session);
+
+                console.log('Participant joined:', newParticipant);
+
                 return {
-                    statusCode: 400,
+                    statusCode: 200,
                     headers,
-                    body: JSON.stringify({ error: 'Name already exists in this session' })
+                    body: JSON.stringify(session)
+                };
+            } catch (error) {
+                console.error('Error joining session:', error);
+                return {
+                    statusCode: 500,
+                    headers,
+                    body: JSON.stringify({ error: 'Failed to join session', details: error.message })
                 };
             }
-
-            const personId = Date.now().toString();
-            const newParticipant = {
-                id: personId,
-                person_name: name,
-                counter: 0,
-                pendingConfirmation: false
-            };
-
-            session.participants.push(newParticipant);
-            await writeSessionFile(sessionId, session);
-
-            return {
-                statusCode: 200,
-                headers,
-                body: JSON.stringify(session)
-            };
         }
 
         // POST /api/sessions/:id/increment - Request increment
         if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'increment') {
+            console.log('Requesting increment for session:', pathParts[0]);
             const sessionId = pathParts[0];
-            const { participantId } = JSON.parse(event.body);
+            
+            try {
+                const body = event.body ? JSON.parse(event.body) : {};
+                const { participantId } = body;
+                
+                if (!participantId) {
+                    return {
+                        statusCode: 400,
+                        headers,
+                        body: JSON.stringify({ error: 'participantId is required' })
+                    };
+                }
 
-            const session = await readSessionFile(sessionId);
-            const participant = session.participants.find(p => p.id === participantId);
+                const session = await readSessionFile(sessionId);
+                const participant = session.participants.find(p => p.id === participantId);
 
-            if (!participant) {
+                if (!participant) {
+                    return {
+                        statusCode: 404,
+                        headers,
+                        body: JSON.stringify({ error: 'Participant not found' })
+                    };
+                }
+
+                if (participant.pendingConfirmation) {
+                    return {
+                        statusCode: 400,
+                        headers,
+                        body: JSON.stringify({ error: 'Already has pending confirmation' })
+                    };
+                }
+
+                participant.pendingConfirmation = true;
+                await writeSessionFile(sessionId, session);
+
+                console.log('Increment requested for:', participantId);
+
                 return {
-                    statusCode: 404,
+                    statusCode: 200,
                     headers,
-                    body: JSON.stringify({ error: 'Participant not found' })
+                    body: JSON.stringify(session)
+                };
+            } catch (error) {
+                console.error('Error requesting increment:', error);
+                return {
+                    statusCode: 500,
+                    headers,
+                    body: JSON.stringify({ error: 'Failed to request increment', details: error.message })
                 };
             }
-
-            if (participant.pendingConfirmation) {
-                return {
-                    statusCode: 400,
-                    headers,
-                    body: JSON.stringify({ error: 'Already has pending confirmation' })
-                };
-            }
-
-            participant.pendingConfirmation = true;
-            await writeSessionFile(sessionId, session);
-
-            return {
-                statusCode: 200,
-                headers,
-                body: JSON.stringify(session)
-            };
         }
 
         // POST /api/sessions/:id/confirm - Confirm increment
         if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'confirm') {
+            console.log('Confirming increment for session:', pathParts[0]);
             const sessionId = pathParts[0];
-            const { participantId } = JSON.parse(event.body);
+            
+            try {
+                const body = event.body ? JSON.parse(event.body) : {};
+                const { participantId } = body;
+                
+                if (!participantId) {
+                    return {
+                        statusCode: 400,
+                        headers,
+                        body: JSON.stringify({ error: 'participantId is required' })
+                    };
+                }
 
-            const session = await readSessionFile(sessionId);
-            const participant = session.participants.find(p => p.id === participantId);
+                const session = await readSessionFile(sessionId);
+                const participant = session.participants.find(p => p.id === participantId);
 
-            if (!participant) {
+                if (!participant) {
+                    return {
+                        statusCode: 404,
+                        headers,
+                        body: JSON.stringify({ error: 'Participant not found' })
+                    };
+                }
+
+                participant.counter++;
+                participant.pendingConfirmation = false;
+                await writeSessionFile(sessionId, session);
+
+                console.log('Increment confirmed for:', participantId, 'New count:', participant.counter);
+
                 return {
-                    statusCode: 404,
+                    statusCode: 200,
                     headers,
-                    body: JSON.stringify({ error: 'Participant not found' })
+                    body: JSON.stringify(session)
+                };
+            } catch (error) {
+                console.error('Error confirming increment:', error);
+                return {
+                    statusCode: 500,
+                    headers,
+                    body: JSON.stringify({ error: 'Failed to confirm increment', details: error.message })
                 };
             }
-
-            participant.counter++;
-            participant.pendingConfirmation = false;
-            await writeSessionFile(sessionId, session);
-
-            return {
-                statusCode: 200,
-                headers,
-                body: JSON.stringify(session)
-            };
         }
 
         // POST /api/sessions/:id/end - End session
         if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'end') {
+            console.log('Ending session:', pathParts[0]);
             const sessionId = pathParts[0];
-            const session = await readSessionFile(sessionId);
             
-            session.ended = true;
-            session.end_time = new Date().toISOString();
-            await writeSessionFile(sessionId, session);
+            try {
+                const session = await readSessionFile(sessionId);
+                
+                session.ended = true;
+                session.end_time = new Date().toISOString();
+                await writeSessionFile(sessionId, session);
 
-            return {
-                statusCode: 200,
-                headers,
-                body: JSON.stringify(session)
-            };
+                console.log('Session ended successfully:', session);
+
+                return {
+                    statusCode: 200,
+                    headers,
+                    body: JSON.stringify(session)
+                };
+            } catch (error) {
+                console.error('Error ending session:', error);
+                return {
+                    statusCode: 404,
+                    headers,
+                    body: JSON.stringify({ error: 'Session not found', details: error.message })
+                };
+            }
         }
 
         console.log('Route not found:', event.httpMethod, pathParts);
