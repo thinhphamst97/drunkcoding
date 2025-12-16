@@ -71,8 +71,14 @@ exports.handler = async (event, context) => {
     }
 
     try {
-        const path = event.path.replace('/.netlify/functions/sessions', '');
+        // Parse the path - handle both direct function calls and API proxy
+        let path = event.path.replace('/.netlify/functions/sessions', '').replace('/api/sessions', '');
         const pathParts = path.split('/').filter(p => p);
+
+        console.log('Event path:', event.path);
+        console.log('Parsed path:', path);
+        console.log('Path parts:', pathParts);
+        console.log('HTTP Method:', event.httpMethod);
 
         // GET /api/sessions - Get all active sessions
         if (event.httpMethod === 'GET' && pathParts.length === 0) {
@@ -118,7 +124,19 @@ exports.handler = async (event, context) => {
 
         // POST /api/sessions - Create new session
         if (event.httpMethod === 'POST' && pathParts.length === 0) {
-            const { place } = JSON.parse(event.body);
+            console.log('Creating session, body:', event.body);
+            
+            const body = event.body ? JSON.parse(event.body) : {};
+            const { place } = body;
+            
+            if (!place) {
+                return {
+                    statusCode: 400,
+                    headers,
+                    body: JSON.stringify({ error: 'Place is required' })
+                };
+            }
+
             const sessionId = Date.now().toString();
 
             const newSession = {
@@ -133,6 +151,8 @@ exports.handler = async (event, context) => {
             sessions.push(sessionId);
             await writeSessions(sessions);
             await writeSessionFile(sessionId, newSession);
+
+            console.log('Session created:', newSession);
 
             return {
                 statusCode: 200,
@@ -251,18 +271,29 @@ exports.handler = async (event, context) => {
             };
         }
 
+        console.log('Route not found:', event.httpMethod, pathParts);
         return {
             statusCode: 404,
             headers,
-            body: JSON.stringify({ error: 'Not found' })
+            body: JSON.stringify({ 
+                error: 'Not found', 
+                method: event.httpMethod, 
+                path: event.path,
+                pathParts: pathParts 
+            })
         };
 
     } catch (error) {
         console.error('Function error:', error);
+        console.error('Error stack:', error.stack);
         return {
             statusCode: 500,
             headers,
-            body: JSON.stringify({ error: 'Internal server error', message: error.message })
+            body: JSON.stringify({ 
+                error: 'Internal server error', 
+                message: error.message,
+                stack: error.stack
+            })
         };
     }
 };

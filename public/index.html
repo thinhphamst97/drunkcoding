@@ -471,14 +471,27 @@
                     options.body = JSON.stringify(body);
                 }
 
+                console.log('API call:', method, `${API_URL}${endpoint}`, body);
                 const response = await fetch(`${API_URL}${endpoint}`, options);
+                
+                const responseText = await response.text();
+                console.log('API response:', response.status, responseText);
+                
                 if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
+                    let errorMsg = `HTTP error! status: ${response.status}`;
+                    try {
+                        const errorData = JSON.parse(responseText);
+                        errorMsg += ` - ${errorData.error || errorData.message || ''}`;
+                    } catch (e) {
+                        errorMsg += ` - ${responseText}`;
+                    }
+                    throw new Error(errorMsg);
                 }
-                return await response.json();
+                
+                return JSON.parse(responseText);
             } catch (error) {
                 console.error('API call failed:', error);
-                showError('Failed to connect to server. Please make sure the server is running.');
+                showError(`Failed to ${method} ${endpoint}: ${error.message}`);
                 throw error;
             }
         }
