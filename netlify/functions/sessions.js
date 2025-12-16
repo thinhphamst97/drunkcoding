@@ -1,0 +1,268 @@
+const fs = require('fs').promises;
+const path = require('path');
+
+// Use /tmp directory for Netlify serverless functions
+const DATA_DIR = '/tmp/beer-counter-data';
+
+// Ensure data directory exists
+async function ensureDataDir() {
+    try {
+        await fs.access(DATA_DIR);
+    } catch {
+        await fs.mkdir(DATA_DIR, { recursive: true });
+    }
+}
+
+// Initialize sessions.json if it doesn't exist
+async function initSessionsFile() {
+    const sessionsPath = path.join(DATA_DIR, 'sessions.json');
+    try {
+        await fs.access(sessionsPath);
+    } catch {
+        await fs.writeFile(sessionsPath, JSON.stringify({ sessions: [] }, null, 2));
+    }
+}
+
+// Read sessions.json
+async function readSessions() {
+    await ensureDataDir();
+    await initSessionsFile();
+    const sessionsPath = path.join(DATA_DIR, 'sessions.json');
+    const data = await fs.readFile(sessionsPath, 'utf8');
+    return JSON.parse(data);
+}
+
+// Write sessions.json
+async function writeSessions(sessions) {
+    await ensureDataDir();
+    const sessionsPath = path.join(DATA_DIR, 'sessions.json');
+    await fs.writeFile(sessionsPath, JSON.stringify({ sessions }, null, 2));
+}
+
+// Read individual session file
+async function readSessionFile(sessionId) {
+    const sessionPath = path.join(DATA_DIR, `session_${sessionId}.json`);
+    const data = await fs.readFile(sessionPath, 'utf8');
+    return JSON.parse(data);
+}
+
+// Write individual session file
+async function writeSessionFile(sessionId, sessionData) {
+    await ensureDataDir();
+    const sessionPath = path.join(DATA_DIR, `session_${sessionId}.json`);
+    await fs.writeFile(sessionPath, JSON.stringify(sessionData, null, 2));
+}
+
+exports.handler = async (event, context) => {
+    const headers = {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Content-Type': 'application/json'
+    };
+
+    // Handle preflight requests
+    if (event.httpMethod === 'OPTIONS') {
+        return {
+            statusCode: 200,
+            headers,
+            body: ''
+        };
+    }
+
+    try {
+        const path = event.path.replace('/.netlify/functions/sessions', '');
+        const pathParts = path.split('/').filter(p => p);
+
+        // GET /api/sessions - Get all active sessions
+        if (event.httpMethod === 'GET' && pathParts.length === 0) {
+            const { sessions } = await readSessions();
+            const activeSessions = [];
+
+            for (const sessionId of sessions) {
+                try {
+                    const session = await readSessionFile(sessionId);
+                    if (!session.ended) {
+                        activeSessions.push(session);
+                    }
+                } catch (error) {
+                    console.error(`Error reading session ${sessionId}:`, error);
+                }
+            }
+
+            return {
+                statusCode: 200,
+                headers,
+                body: JSON.stringify(activeSessions)
+            };
+        }
+
+        // GET /api/sessions/:id - Get specific session
+        if (event.httpMethod === 'GET' && pathParts.length === 1) {
+            const sessionId = pathParts[0];
+            try {
+                const session = await readSessionFile(sessionId);
+                return {
+                    statusCode: 200,
+                    headers,
+                    body: JSON.stringify(session)
+                };
+            } catch (error) {
+                return {
+                    statusCode: 404,
+                    headers,
+                    body: JSON.stringify({ error: 'Session not found' })
+                };
+            }
+        }
+
+        // POST /api/sessions - Create new session
+        if (event.httpMethod === 'POST' && pathParts.length === 0) {
+            const { place } = JSON.parse(event.body);
+            const sessionId = Date.now().toString();
+
+            const newSession = {
+                id: sessionId,
+                place: place,
+                start_time: new Date().toISOString(),
+                ended: false,
+                participants: []
+            };
+
+            const { sessions } = await readSessions();
+            sessions.push(sessionId);
+            await writeSessions(sessions);
+            await writeSessionFile(sessionId, newSession);
+
+            return {
+                statusCode: 200,
+                headers,
+                body: JSON.stringify(newSession)
+            };
+        }
+
+        // POST /api/sessions/:id/join - Join session
+        if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'join') {
+            const sessionId = pathParts[0];
+            const { name } = JSON.parse(event.body);
+
+            const session = await readSessionFile(sessionId);
+
+            if (session.participants.some(p => p.person_name === name)) {
+                return {
+                    statusCode: 400,
+                    headers,
+                    body: JSON.stringify({ error: 'Name already exists in this session' })
+                };
+            }
+
+            const personId = Date.now().toString();
+            const newParticipant = {
+                id: personId,
+                person_name: name,
+                counter: 0,
+                pendingConfirmation: false
+            };
+
+            session.participants.push(newParticipant);
+            await writeSessionFile(sessionId, session);
+
+            return {
+                statusCode: 200,
+                headers,
+                body: JSON.stringify(session)
+            };
+        }
+
+        // POST /api/sessions/:id/increment - Request increment
+        if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'increment') {
+            const sessionId = pathParts[0];
+            const { participantId } = JSON.parse(event.body);
+
+            const session = await readSessionFile(sessionId);
+            const participant = session.participants.find(p => p.id === participantId);
+
+            if (!participant) {
+                return {
+                    statusCode: 404,
+                    headers,
+                    body: JSON.stringify({ error: 'Participant not found' })
+                };
+            }
+
+            if (participant.pendingConfirmation) {
+                return {
+                    statusCode: 400,
+                    headers,
+                    body: JSON.stringify({ error: 'Already has pending confirmation' })
+                };
+            }
+
+            participant.pendingConfirmation = true;
+            await writeSessionFile(sessionId, session);
+
+            return {
+                statusCode: 200,
+                headers,
+                body: JSON.stringify(session)
+            };
+        }
+
+        // POST /api/sessions/:id/confirm - Confirm increment
+        if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'confirm') {
+            const sessionId = pathParts[0];
+            const { participantId } = JSON.parse(event.body);
+
+            const session = await readSessionFile(sessionId);
+            const participant = session.participants.find(p => p.id === participantId);
+
+            if (!participant) {
+                return {
+                    statusCode: 404,
+                    headers,
+                    body: JSON.stringify({ error: 'Participant not found' })
+                };
+            }
+
+            participant.counter++;
+            participant.pendingConfirmation = false;
+            await writeSessionFile(sessionId, session);
+
+            return {
+                statusCode: 200,
+                headers,
+                body: JSON.stringify(session)
+            };
+        }
+
+        // POST /api/sessions/:id/end - End session
+        if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'end') {
+            const sessionId = pathParts[0];
+            const session = await readSessionFile(sessionId);
+            
+            session.ended = true;
+            session.end_time = new Date().toISOString();
+            await writeSessionFile(sessionId, session);
+
+            return {
+                statusCode: 200,
+                headers,
+                body: JSON.stringify(session)
+            };
+        }
+
+        return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ error: 'Not found' })
+        };
+
+    } catch (error) {
+        console.error('Function error:', error);
+        return {
+            statusCode: 500,
+            headers,
+            body: JSON.stringify({ error: 'Internal server error', message: error.message })
+        };
+    }
+};
