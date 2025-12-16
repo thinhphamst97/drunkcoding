@@ -72,13 +72,24 @@ exports.handler = async (event, context) => {
 
     try {
         // Parse the path - handle both direct function calls and API proxy
-        let path = event.path.replace('/.netlify/functions/sessions', '').replace('/api/sessions', '');
-        const pathParts = path.split('/').filter(p => p);
+        let path = event.path
+            .replace('/.netlify/functions/sessions', '')
+            .replace('/api/sessions', '');
+        
+        // Remove leading slash if present
+        if (path.startsWith('/')) {
+            path = path.substring(1);
+        }
+        
+        const pathParts = path ? path.split('/').filter(p => p) : [];
 
-        console.log('Event path:', event.path);
+        console.log('==== REQUEST DEBUG ====');
+        console.log('Original path:', event.path);
         console.log('Parsed path:', path);
         console.log('Path parts:', pathParts);
         console.log('HTTP Method:', event.httpMethod);
+        console.log('Body:', event.body);
+        console.log('=====================');
 
         // GET /api/sessions - Get all active sessions
         if (event.httpMethod === 'GET' && pathParts.length === 0) {
@@ -323,17 +334,22 @@ exports.handler = async (event, context) => {
 
         // POST /api/sessions/:id/end - End session
         if (event.httpMethod === 'POST' && pathParts.length === 2 && pathParts[1] === 'end') {
-            console.log('Ending session:', pathParts[0]);
+            console.log('🔴 END SESSION ROUTE MATCHED');
+            console.log('Session ID:', pathParts[0]);
             const sessionId = pathParts[0];
             
             try {
+                console.log('Attempting to read session file...');
                 const session = await readSessionFile(sessionId);
+                console.log('Session loaded:', session);
                 
                 session.ended = true;
                 session.end_time = new Date().toISOString();
+                
+                console.log('Writing updated session...');
                 await writeSessionFile(sessionId, session);
 
-                console.log('Session ended successfully:', session);
+                console.log('✅ Session ended successfully');
 
                 return {
                     statusCode: 200,
@@ -341,24 +357,42 @@ exports.handler = async (event, context) => {
                     body: JSON.stringify(session)
                 };
             } catch (error) {
-                console.error('Error ending session:', error);
+                console.error('❌ Error ending session:', error);
+                console.error('Error details:', {
+                    message: error.message,
+                    stack: error.stack,
+                    sessionId: sessionId
+                });
                 return {
-                    statusCode: 404,
+                    statusCode: 500,
                     headers,
-                    body: JSON.stringify({ error: 'Session not found', details: error.message })
+                    body: JSON.stringify({ 
+                        error: 'Failed to end session', 
+                        details: error.message,
+                        sessionId: sessionId
+                    })
                 };
             }
         }
 
-        console.log('Route not found:', event.httpMethod, pathParts);
+        console.log('❌ NO ROUTE MATCHED');
+        console.log('Method:', event.httpMethod);
+        console.log('Path parts:', pathParts);
+        console.log('Path parts length:', pathParts.length);
+        if (pathParts.length === 2) {
+            console.log('Second part:', pathParts[1]);
+            console.log('Is "end"?', pathParts[1] === 'end');
+        }
+        
         return {
             statusCode: 404,
             headers,
             body: JSON.stringify({ 
-                error: 'Not found', 
+                error: 'Route not found', 
                 method: event.httpMethod, 
                 path: event.path,
-                pathParts: pathParts 
+                pathParts: pathParts,
+                pathPartsLength: pathParts.length
             })
         };
 
